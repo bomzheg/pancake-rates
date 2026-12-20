@@ -55,6 +55,7 @@ data class Db(
         Question(3, "Оцените толщину, где 1 слишком тонкие, 5 идеальные, 10 слишком толстые", 10, style = Style.THICKNESS),
     ),
     val ratings: List<Rating> = emptyList(),
+    val sheetUrl: String = "",
 ) {
     val activeQuestions get() = questions.filter { it.active }
     val names get() = (DEFAULT_NAMES + ratings.map { it.name }).distinct()
