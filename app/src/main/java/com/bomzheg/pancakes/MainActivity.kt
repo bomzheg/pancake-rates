@@ -31,7 +31,8 @@ sealed interface Screen {
     data object Home : Screen
     data object NewBatch : Screen
     data class BatchView(val id: Long) : Screen
-    data class Rate(val batchId: Long) : Screen
+    /** [index] into Db.ratings when editing an existing rating. */
+    data class Rate(val batchId: Long, val index: Int? = null) : Screen
     data object Questions : Screen
     data object Results : Screen
 }
@@ -64,14 +65,17 @@ fun App(store: Store) {
         }
         is Screen.BatchView -> BatchScreen(
             db, s.id,
-            rate = { screen = Screen.Rate(s.id) },
+            rate = { screen = Screen.Rate(s.id, it) },
             delete = {
                 store.update { d -> d.copy(batches = d.batches.filter { it.id != s.id }, ratings = d.ratings.filter { it.batchId != s.id }) }
                 screen = Screen.Home
             },
         )
-        is Screen.Rate -> RateScreen(db) { name, answers ->
-            store.update { it.copy(ratings = it.ratings + Rating(s.batchId, name, answers)) }
+        is Screen.Rate -> RateScreen(db, s.index?.let { db.ratings[it] }) { name, answers ->
+            val r = Rating(s.batchId, name, answers)
+            store.update { d ->
+                d.copy(ratings = s.index?.let { i -> d.ratings.toMutableList().also { it[i] = r } } ?: (d.ratings + r))
+            }
             screen = Screen.BatchView(s.batchId)
         }
         Screen.Questions -> QuestionsScreen(db, store::update)
@@ -184,14 +188,23 @@ fun NewBatchScreen(db: Db, save: (Batch) -> Unit) = Page("Новая парти�
 }
 
 @Composable
-fun BatchScreen(db: Db, id: Long, rate: () -> Unit, delete: () -> Unit) {
+fun BatchScreen(db: Db, id: Long, rate: (Int?) -> Unit, delete: () -> Unit) {
     val b = db.batches.find { it.id == id } ?: return
     Page("Партия ${b.date}") {
         Text(b.recipe())
         b.extras.forEach { Text("• ${it.name} ${it.value}") }
-        Button(rate, Modifier.fillMaxWidth()) { Text("Оценить") }
-        db.ratings.filter { it.batchId == id }.forEach { r ->
-            Text(r.name + ": " + db.questions.filter { it.id in r.answers }.joinToString(", ") { "${r.answers[it.id]}/${it.max}" })
+        Button({ rate(null) }, Modifier.fillMaxWidth()) { Text("Оценить") }
+        db.ratings.forEachIndexed { i, r ->
+            if (r.batchId != id) return@forEachIndexed
+            Card(onClick = { rate(i) }, Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(r.name, fontWeight = FontWeight.Bold)
+                        Text(db.questions.filter { it.id in r.answers }.joinToString(", ") { "${r.answers[it.id]}/${it.max}" })
+                    }
+                    Text("✎", style = MaterialTheme.typography.titleLarge)
+                }
+            }
         }
         var confirm by remember { mutableStateOf(false) }
         TextButton({ if (confirm) delete() else confirm = true }) { Text(if (confirm) "Точно удалить?" else "Удалить партию") }
@@ -200,9 +213,9 @@ fun BatchScreen(db: Db, id: Long, rate: () -> Unit, delete: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RateScreen(db: Db, save: (String, Map<Long, Int>) -> Unit) = Page("Оценка") {
-    var name by remember { mutableStateOf("") }
-    val answers = remember { mutableStateMapOf<Long, Int>() }
+fun RateScreen(db: Db, initial: Rating?, save: (String, Map<Long, Int>) -> Unit) = Page(if (initial == null) "Оценка" else "Изменить оценку") {
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    val answers = remember { mutableStateMapOf<Long, Int>().apply { initial?.let { putAll(it.answers) } } }
 
     Text("Ваше имя", fontWeight = FontWeight.Bold)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
