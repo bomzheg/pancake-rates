@@ -84,7 +84,7 @@ object Sheets {
             }
         }.toString()
         val res = request(url, body)
-        check(Json.parseToJsonElement(res).jsonObject["ok"]?.jsonPrimitive?.boolean == true) { res.take(200) }
+        check(Json.parseToJsonElement(res).jsonObject["ok"]?.jsonPrimitive?.boolean == true) { res.take(300) }
     }
 
     /** Blocking; call off the main thread. */
@@ -95,8 +95,13 @@ object Sheets {
     }
 
     /** Apps Script answers POST with a redirect that must be fetched with GET. */
+    private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 20_000
+        readTimeout = 90_000 // Apps Script can take a while on a cold start
+    }
+
     private fun request(url: String, postBody: String?): String {
-        var conn = URL(url).openConnection() as HttpURLConnection
+        var conn = open(url)
         if (postBody != null) {
             conn.instanceFollowRedirects = false
             conn.requestMethod = "POST"
@@ -106,12 +111,17 @@ object Sheets {
             if (conn.responseCode in 300..399) {
                 val location = conn.getHeaderField("Location")
                 conn.disconnect()
-                conn = URL(location).openConnection() as HttpURLConnection
+                conn = open(location ?: error("redirect without Location"))
             }
         }
         try {
-            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-            return conn.inputStream.bufferedReader().readText()
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
+            // A login or error page instead of JSON usually means the deployment isn't "Anyone" or the script failed.
+            if (code !in 200..299 || !text.trimStart().startsWith("{")) {
+                error("HTTP $code: " + text.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(300))
+            }
+            return text
         } finally {
             conn.disconnect()
         }
