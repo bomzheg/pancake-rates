@@ -1,0 +1,303 @@
+package com.bomzheg.pancakes
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import java.io.File
+import java.time.LocalDate
+
+sealed interface Screen {
+    data object Home : Screen
+    data object NewBatch : Screen
+    data class BatchView(val id: Long) : Screen
+    data class Rate(val batchId: Long) : Screen
+    data object Questions : Screen
+    data object Results : Screen
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val store = Store(File(filesDir, "db.json"))
+        setContent {
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize().safeDrawingPadding()) { App(store) }
+            }
+        }
+    }
+}
+
+@Composable
+fun App(store: Store) {
+    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    val db = store.db
+    BackHandler(screen != Screen.Home) {
+        screen = (screen as? Screen.Rate)?.let { Screen.BatchView(it.batchId) } ?: Screen.Home
+    }
+    when (val s = screen) {
+        Screen.Home -> HomeScreen(db, go = { screen = it })
+        Screen.NewBatch -> NewBatchScreen(db) { b ->
+            store.update { it.copy(batches = it.batches + b) }
+            screen = Screen.BatchView(b.id)
+        }
+        is Screen.BatchView -> BatchScreen(
+            db, s.id,
+            rate = { screen = Screen.Rate(s.id) },
+            delete = {
+                store.update { d -> d.copy(batches = d.batches.filter { it.id != s.id }, ratings = d.ratings.filter { it.batchId != s.id }) }
+                screen = Screen.Home
+            },
+        )
+        is Screen.Rate -> RateScreen(db) { name, answers ->
+            store.update { it.copy(ratings = it.ratings + Rating(s.batchId, name, answers)) }
+            screen = Screen.BatchView(s.batchId)
+        }
+        Screen.Questions -> QuestionsScreen(db, store::update)
+        Screen.Results -> ResultsScreen(db)
+    }
+}
+
+@Composable
+fun Page(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.headlineSmall)
+        content()
+    }
+}
+
+@Composable
+fun HomeScreen(db: Db, go: (Screen) -> Unit) = Page("Блинчики") {
+    Button({ go(Screen.NewBatch) }, Modifier.fillMaxWidth()) { Text("Новая партия") }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ go(Screen.Results) }, Modifier.weight(1f)) { Text("Результаты") }
+        OutlinedButton({ go(Screen.Questions) }, Modifier.weight(1f)) { Text("Вопросы") }
+    }
+    db.batches.reversed().forEach { b ->
+        val n = db.ratings.count { it.batchId == b.id }
+        Card(onClick = { go(Screen.BatchView(b.id)) }, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text("${b.date} · оценок: $n", fontWeight = FontWeight.Bold)
+                Text(b.recipe(), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+fun NumberField(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) =
+    OutlinedTextField(
+        value, { v -> onChange(v.filter { it.isDigit() }) }, modifier,
+        label = { Text(label) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    )
+
+/** Text field that suggests previously used values. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SuggestField(label: String, value: String, suggestions: List<String>, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    var expanded by remember { mutableStateOf(false) }
+    val matches = suggestions.filter { it.contains(value, ignoreCase = true) && it != value }
+    ExposedDropdownMenuBox(expanded && matches.isNotEmpty(), { expanded = it }, modifier) {
+        OutlinedTextField(
+            value, { onChange(it); expanded = true },
+            Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryEditable),
+            label = { Text(label) }, singleLine = true,
+        )
+        ExposedDropdownMenu(expanded && matches.isNotEmpty(), { expanded = false }) {
+            matches.forEach { m -> DropdownMenuItem({ Text(m) }, { onChange(m); expanded = false }) }
+        }
+    }
+}
+
+@Composable
+fun NewBatchScreen(db: Db, save: (Batch) -> Unit) = Page("Новая партия") {
+    var date by remember { mutableStateOf(LocalDate.now().toString()) }
+    var eggs by remember { mutableStateOf("4") }
+    var flour by remember { mutableStateOf("520") }
+    var protein by remember { mutableStateOf("0") }
+    var milk by remember { mutableStateOf("600") }
+    var water by remember { mutableStateOf("600") }
+    val extras = remember { mutableStateListOf<Extra>() }
+
+    val maxProtein = (flour.toIntOrNull() ?: 0) / 5
+    val proteinOk = (protein.toIntOrNull() ?: 0) <= maxProtein
+
+    OutlinedTextField(date, { date = it }, Modifier.fillMaxWidth(), label = { Text("Дата") }, singleLine = true)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        NumberField("Яйца, шт", eggs, { eggs = it }, Modifier.weight(1f))
+        NumberField("Мука всего, г", flour, { flour = it }, Modifier.weight(1f))
+    }
+    OutlinedTextField(
+        protein, { v -> protein = v.filter { it.isDigit() } }, Modifier.fillMaxWidth(),
+        label = { Text("Из них протеин, г (до $maxProtein)") }, singleLine = true, isError = !proteinOk,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        NumberField("Молоко, г", milk, { milk = it }, Modifier.weight(1f))
+        NumberField("Вода, г", water, { water = it }, Modifier.weight(1f))
+    }
+    Text("Доп. ингредиенты и детали", fontWeight = FontWeight.Bold)
+    extras.forEachIndexed { i, e ->
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SuggestField("Что", e.name, db.extraNames, { extras[i] = e.copy(name = it) }, Modifier.weight(1f))
+            OutlinedTextField(e.value, { extras[i] = e.copy(value = it) }, Modifier.weight(0.7f), label = { Text("Сколько") }, singleLine = true)
+            TextButton({ extras.removeAt(i) }) { Text("✕") }
+        }
+    }
+    OutlinedButton({ extras.add(Extra("")) }) { Text("+ Добавить") }
+    Button(
+        {
+            save(Batch(
+                id = System.currentTimeMillis(), date = date,
+                eggs = eggs.toIntOrNull() ?: 0, flour = flour.toIntOrNull() ?: 0, protein = protein.toIntOrNull() ?: 0,
+                milk = milk.toIntOrNull() ?: 0, water = water.toIntOrNull() ?: 0,
+                extras = extras.filter { it.name.isNotBlank() }.map { Extra(it.name.trim(), it.value.trim()) },
+            ))
+        },
+        Modifier.fillMaxWidth(), enabled = proteinOk,
+    ) { Text("Сохранить") }
+}
+
+@Composable
+fun BatchScreen(db: Db, id: Long, rate: () -> Unit, delete: () -> Unit) {
+    val b = db.batches.find { it.id == id } ?: return
+    Page("Партия ${b.date}") {
+        Text(b.recipe())
+        b.extras.forEach { Text("• ${it.name} ${it.value}") }
+        Button(rate, Modifier.fillMaxWidth()) { Text("Оценить") }
+        db.ratings.filter { it.batchId == id }.forEach { r ->
+            Text(r.name + ": " + db.questions.filter { it.id in r.answers }.joinToString(", ") { "${r.answers[it.id]}/${it.max}" })
+        }
+        var confirm by remember { mutableStateOf(false) }
+        TextButton({ if (confirm) delete() else confirm = true }) { Text(if (confirm) "Точно удалить?" else "Удалить партию") }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RateScreen(db: Db, save: (String, Map<Long, Int>) -> Unit) = Page("Оценка") {
+    var name by remember { mutableStateOf("") }
+    val answers = remember { mutableStateMapOf<Long, Int>() }
+
+    Text("Ваше имя", fontWeight = FontWeight.Bold)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        db.names.forEach { n -> FilterChip(name == n, { name = n }, { Text(n) }) }
+    }
+    SuggestField("Другое имя", name, db.names, { name = it }, Modifier.fillMaxWidth())
+
+    db.activeQuestions.forEach { q ->
+        Text(q.text, fontWeight = FontWeight.Bold)
+        val cur = answers[q.id] ?: 0
+        FlowRow {
+            (1..q.max).forEach { v ->
+                if (q.max <= 5) {
+                    TextButton({ answers[q.id] = v }) {
+                        Text(if (v <= cur) "★" else "☆", style = MaterialTheme.typography.headlineMedium)
+                    }
+                } else {
+                    FilterChip(cur == v, { answers[q.id] = v }, { Text("$v") }, Modifier.padding(end = 4.dp))
+                }
+            }
+        }
+    }
+    Button(
+        { save(name.trim(), answers.toMap()) }, Modifier.fillMaxWidth(),
+        enabled = name.isNotBlank() && db.activeQuestions.all { it.id in answers },
+    ) { Text("Готово") }
+}
+
+@Composable
+fun QuestionsScreen(db: Db, update: ((Db) -> Db) -> Unit) = Page("Вопросы") {
+    db.activeQuestions.forEach { q ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${q.text} (1–${q.max})", Modifier.weight(1f))
+            TextButton({ update { d -> d.copy(questions = d.questions.map { if (it.id == q.id) it.copy(active = false) else it }) } }) { Text("✕") }
+        }
+    }
+    var text by remember { mutableStateOf("") }
+    var max by remember { mutableIntStateOf(5) }
+    OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("Новый вопрос") })
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        listOf(5, 10).forEach { m ->
+            RadioButton(max == m, { max = m }); Text("1–$m", Modifier.padding(end = 16.dp))
+        }
+    }
+    Button(
+        {
+            update { d -> d.copy(questions = d.questions + Question((d.questions.maxOfOrNull { it.id } ?: 0) + 1, text.trim(), max)) }
+            text = ""
+        },
+        enabled = text.isNotBlank(),
+    ) { Text("Добавить") }
+}
+
+@Composable
+fun ResultsScreen(db: Db) {
+    val ctx = LocalContext.current
+    val table = db.table()
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Результаты", style = MaterialTheme.typography.headlineSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button({ shareCsv(ctx, table) }) { Text("Поделиться CSV") }
+            OutlinedButton({ copyForSheets(ctx, table) }) { Text("Копировать для Таблиц") }
+        }
+        Column(Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
+            table.forEachIndexed { i, row ->
+                Row {
+                    row.forEachIndexed { j, cell ->
+                        Text(
+                            cell, Modifier.width(if (j == 1) 220.dp else if (j < 4) 110.dp else 90.dp).padding(4.dp),
+                            fontWeight = if (i == 0) FontWeight.Bold else null,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+private fun csv(table: List<List<String>>) =
+    table.joinToString("\n") { row -> row.joinToString(",") { "\"" + it.replace("\"", "\"\"") + "\"" } }
+
+private fun shareCsv(ctx: Context, table: List<List<String>>) {
+    val file = File(ctx.cacheDir, "pancakes.csv").apply { writeText("\uFEFF" + csv(table)) }
+    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
+    val send = Intent(Intent.ACTION_SEND).setType("text/csv")
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    ctx.startActivity(Intent.createChooser(send, "Экспорт"))
+}
+
+/** Tab-separated text pastes straight into Google Sheets as cells. */
+private fun copyForSheets(ctx: Context, table: List<List<String>>) {
+    val tsv = table.joinToString("\n") { row -> row.joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') } }
+    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("pancakes", tsv))
+    Toast.makeText(ctx, "Скопировано — вставьте в Google Таблицу", Toast.LENGTH_SHORT).show()
+}
