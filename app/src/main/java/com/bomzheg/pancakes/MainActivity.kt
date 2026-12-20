@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val store = Store(File(filesDir, "db.json"))
         setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = PancakeColors) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding()) { App(store) }
             }
         }
@@ -85,13 +85,13 @@ fun Page(title: String, content: @Composable ColumnScope.() -> Unit) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.headlineSmall)
+        Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
         content()
     }
 }
 
 @Composable
-fun HomeScreen(db: Db, go: (Screen) -> Unit) = Page("Блинчики") {
+fun HomeScreen(db: Db, go: (Screen) -> Unit) = Page("🥞 Блинчики") {
     Button({ go(Screen.NewBatch) }, Modifier.fillMaxWidth()) { Text("Новая партия") }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ go(Screen.Results) }, Modifier.weight(1f)) { Text("Результаты") }
@@ -211,17 +211,10 @@ fun RateScreen(db: Db, save: (String, Map<Long, Int>) -> Unit) = Page("Оцен�
     SuggestField("Другое имя", name, db.names, { name = it }, Modifier.fillMaxWidth())
 
     db.activeQuestions.forEach { q ->
-        Text(q.text, fontWeight = FontWeight.Bold)
-        val cur = answers[q.id] ?: 0
-        FlowRow {
-            (1..q.max).forEach { v ->
-                if (q.max <= 5) {
-                    TextButton({ answers[q.id] = v }) {
-                        Text(if (v <= cur) "★" else "☆", style = MaterialTheme.typography.headlineMedium)
-                    }
-                } else {
-                    FilterChip(cur == v, { answers[q.id] = v }, { Text("$v") }, Modifier.padding(end = 4.dp))
-                }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(q.text, fontWeight = FontWeight.Bold)
+                Rater(q, answers[q.id] ?: 0) { answers[q.id] = it }
             }
         }
     }
@@ -235,21 +228,19 @@ fun RateScreen(db: Db, save: (String, Map<Long, Int>) -> Unit) = Page("Оцен�
 fun QuestionsScreen(db: Db, update: ((Db) -> Db) -> Unit) = Page("Вопросы") {
     db.activeQuestions.forEach { q ->
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("${q.text} (1–${q.max})", Modifier.weight(1f))
+            Text("${q.text} · ${q.kind.label}", Modifier.weight(1f))
             TextButton({ update { d -> d.copy(questions = d.questions.map { if (it.id == q.id) it.copy(active = false) else it }) } }) { Text("✕") }
         }
     }
     var text by remember { mutableStateOf("") }
-    var max by remember { mutableIntStateOf(5) }
+    var style by remember { mutableStateOf(Style.STARS) }
     OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("Новый вопрос") })
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        listOf(5, 10).forEach { m ->
-            RadioButton(max == m, { max = m }); Text("1–$m", Modifier.padding(end = 16.dp))
-        }
+    Style.entries.forEach { st ->
+        Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(style == st, { style = st }); Text(st.label) }
     }
     Button(
         {
-            update { d -> d.copy(questions = d.questions + Question((d.questions.maxOfOrNull { it.id } ?: 0) + 1, text.trim(), max)) }
+            update { d -> d.copy(questions = d.questions + Question((d.questions.maxOfOrNull { it.id } ?: 0) + 1, text.trim(), style.max, style = style)) }
             text = ""
         },
         enabled = text.isNotBlank(),
@@ -261,7 +252,7 @@ fun ResultsScreen(db: Db) {
     val ctx = LocalContext.current
     val table = db.table()
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Результаты", style = MaterialTheme.typography.headlineSmall)
+        Text("Результаты", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button({ shareCsv(ctx, table) }) { Text("Поделиться CSV") }
             OutlinedButton({ copyForSheets(ctx, table) }) { Text("Копировать для Таблиц") }

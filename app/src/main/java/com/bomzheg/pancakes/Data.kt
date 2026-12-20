@@ -28,8 +28,20 @@ data class Batch(
     }
 }
 
+enum class Style(val label: String, val max: Int) {
+    STARS("Звёзды 1–5", 5), DONENESS("Прожарка 1–10", 10), THICKNESS("Толщина 1–10", 10), SCALE("Шкала 1–10", 10)
+}
+
 @Serializable
-data class Question(val id: Long, val text: String, val max: Int, val active: Boolean = true)
+data class Question(val id: Long, val text: String, val max: Int, val active: Boolean = true, val style: Style? = null) {
+    /** Questions saved before [style] existed get it from their id/scale. */
+    val kind get() = style ?: when {
+        max <= 5 -> Style.STARS
+        id == 2L -> Style.DONENESS
+        id == 3L -> Style.THICKNESS
+        else -> Style.SCALE
+    }
+}
 
 @Serializable
 data class Rating(val batchId: Long, val name: String, val answers: Map<Long, Int>)
@@ -38,9 +50,9 @@ data class Rating(val batchId: Long, val name: String, val answers: Map<Long, In
 data class Db(
     val batches: List<Batch> = emptyList(),
     val questions: List<Question> = listOf(
-        Question(1, "Оцените общее качество блинчиков", 5),
-        Question(2, "Оцените прожарку, где 1 - сырые, 5 идеальные, 10 подгорелые", 10),
-        Question(3, "Оцените толщину, где 1 слишком тонкие, 5 идеальные, 10 слишком толстые", 10),
+        Question(1, "Оцените общее качество блинчиков", 5, style = Style.STARS),
+        Question(2, "Оцените прожарку, где 1 - сырые, 5 идеальные, 10 подгорелые", 10, style = Style.DONENESS),
+        Question(3, "Оцените толщину, где 1 слишком тонкие, 5 идеальные, 10 слишком толстые", 10, style = Style.THICKNESS),
     ),
     val ratings: List<Rating> = emptyList(),
 ) {
