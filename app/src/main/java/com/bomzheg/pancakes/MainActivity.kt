@@ -24,6 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
@@ -35,6 +38,7 @@ sealed interface Screen {
     data class Rate(val batchId: Long, val index: Int? = null) : Screen
     data object Questions : Screen
     data object Results : Screen
+    data object Sheets : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -55,7 +59,11 @@ fun App(store: Store) {
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     val db = store.db
     BackHandler(screen != Screen.Home) {
-        screen = (screen as? Screen.Rate)?.let { Screen.BatchView(it.batchId) } ?: Screen.Home
+        screen = when (val s = screen) {
+            is Screen.Rate -> Screen.BatchView(s.batchId)
+            Screen.Sheets -> Screen.Results
+            else -> Screen.Home
+        }
     }
     when (val s = screen) {
         Screen.Home -> HomeScreen(db, go = { screen = it })
@@ -79,7 +87,8 @@ fun App(store: Store) {
             screen = Screen.BatchView(s.batchId)
         }
         Screen.Questions -> QuestionsScreen(db, store::update)
-        Screen.Results -> ResultsScreen(db)
+        Screen.Results -> ResultsScreen(db) { screen = Screen.Sheets }
+        Screen.Sheets -> SheetsScreen(db, store::update)
     }
 }
 
@@ -261,13 +270,14 @@ fun QuestionsScreen(db: Db, update: ((Db) -> Db) -> Unit) = Page("Вопросы
 }
 
 @Composable
-fun ResultsScreen(db: Db) {
+fun ResultsScreen(db: Db, openSheets: () -> Unit) {
     val ctx = LocalContext.current
     val table = db.table()
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Результаты", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        Button(openSheets, Modifier.fillMaxWidth()) { Text("Google Таблицы: экспорт / импорт") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ shareCsv(ctx, table) }) { Text("Поделиться CSV") }
+            OutlinedButton({ shareCsv(ctx, table) }) { Text("Поделиться CSV") }
             OutlinedButton({ copyForSheets(ctx, table) }) { Text("Копировать для Таблиц") }
         }
         Column(Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
@@ -285,6 +295,61 @@ fun ResultsScreen(db: Db) {
             }
         }
     }
+}
+
+@Composable
+fun SheetsScreen(db: Db, update: ((Db) -> Db) -> Unit) = Page("Google Таблицы") {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var url by remember { mutableStateOf(db.sheetUrl) }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var confirmImport by remember { mutableStateOf(false) }
+    fun run(label: String, block: suspend () -> Unit) {
+        busy = true; status = "$label…"
+        scope.launch {
+            status = runCatching { block() }
+                .fold({ "$label: готово" }, { "Ошибка: ${it.message}" })
+            busy = false
+        }
+    }
+
+    Text(
+        "Настройка (один раз, удобнее с компьютера):\n" +
+            "1. Создайте Google Таблицу → Расширения → Apps Script.\n" +
+            "2. Вставьте туда скрипт (кнопка ниже) и сохраните.\n" +
+            "3. Начать развертывание → Новое развертывание → Веб-приложение. " +
+            "Запуск от имени: меня, доступ: все.\n" +
+            "4. Вставьте URL веб-приложения сюда.\n\n" +
+            "Приложение перезаписывает только листы «Партии», «Оценки» и «Вопросы» — " +
+            "свои листы для анализа добавляйте смело, но эти три не редактируйте."
+    )
+    OutlinedButton({
+        val script = ctx.assets.open("Code.gs").bufferedReader().readText()
+        ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, script), "Скрипт"))
+    }) { Text("Поделиться скриптом") }
+    OutlinedTextField(
+        url, { v -> url = v.trim(); update { it.copy(sheetUrl = v.trim()) } }, Modifier.fillMaxWidth(),
+        label = { Text("URL веб-приложения") }, singleLine = true,
+    )
+    val ready = url.startsWith("https://") && !busy
+    Button({ run("Экспорт") { withContext(Dispatchers.IO) { Sheets.export(url, db) } } }, Modifier.fillMaxWidth(), enabled = ready) {
+        Text("Экспорт в таблицу")
+    }
+    OutlinedButton(
+        {
+            if (!confirmImport) confirmImport = true
+            else {
+                confirmImport = false
+                run("Импорт") {
+                    val new = withContext(Dispatchers.IO) { Sheets.import(url, db) }
+                    update { new }
+                }
+            }
+        },
+        Modifier.fillMaxWidth(), enabled = ready,
+    ) { Text(if (confirmImport) "Заменить данные в телефоне данными из таблицы?" else "Импорт из таблицы") }
+    if (status.isNotEmpty()) Text(status)
 }
 
 private fun csv(table: List<List<String>>) =
